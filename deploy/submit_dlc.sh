@@ -81,34 +81,11 @@ echo "输出挂载  : $OUT_ROOT (读写)"
 echo "=============================================="
 
 # ── 启动命令 ─────────────────────────────────────────────────────
-# 预检是硬门槛：词表/数据/GPU 有问题直接失败，不要浪费卡时。
-RUN_CMD="set -e; \
-export PYTHONDONTWRITEBYTECODE=1; \
-cd ${CODE_ROOT}; \
-python deploy/preflight_dlc.py \
-    --data-root ${DATA_ROOT} --dataset skypile \
-    --out-dir ${OUT_ROOT}/${NAME}; \
-cd ${CODE_ROOT}/nanoGPT; \
-DATA_ROOT=${DATA_ROOT} torchrun --nproc_per_node=${GPU} \
-  --nnodes=\${WORLD_SIZE} --node_rank=\${RANK} \
-  --master_addr=\${MASTER_ADDR} --master_port=\${MASTER_PORT} \
-  train.py \
-    --dataset=skypile \
-    --out_dir=${OUT_ROOT}/${NAME} \
-    --dtype=${DTYPE} \
-    --compile=True \
-    --batch_size=${BATCH} \
-    --gradient_accumulation_steps=${GRAD_ACCUM} \
-    --block_size=${BLOCK} \
-    --max_iters=${ITERS} \
-    --lr_decay_iters=${ITERS} \
-    --warmup_iters=715 \
-    --learning_rate=6e-4 \
-    --min_lr=6e-5 \
-    --eval_interval=250 \
-    --eval_iters=50 \
-    --log_interval=10 \
-    --wandb_log=False"
+# 具体逻辑收在 deploy/run_train.sh 里：GPU 数量自动探测、多机环境变量
+# 由 bash 展开（不依赖控制台是否展开 $VAR）、预检作为硬门槛。
+RUN_CMD="NAME=${NAME} ITERS=${ITERS} DTYPE=${DTYPE} \
+CODE_ROOT=${CODE_ROOT} DATA_ROOT=${DATA_ROOT} OUT_ROOT=${OUT_ROOT} \
+bash ${CODE_ROOT}/deploy/run_train.sh"
 
 echo
 echo "启动命令："

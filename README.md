@@ -122,6 +122,9 @@ python eval/run_ablation.py --name baseline --seeds 0,1,2 --iters 4500
 
 代码走 Git，数据挂通用数据集（只读），检查点写到独立的可写挂载。
 
+**控制台创建任务怎么填**：见 [docs/CONSOLE.md](docs/CONSOLE.md)
+（两条启动命令、三个挂载、四个必须核对数字）
+
 ```bash
 # 1. 提交代码
 git add -A && git commit -m "baseline" && git push

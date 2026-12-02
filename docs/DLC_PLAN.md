@@ -236,6 +236,8 @@ WORKER_COUNT=1 GPU=8 ITERS=19073 bash deploy/submit_dlc.sh
 WORKER_COUNT=4 GPU=8 ITERS=19073 bash deploy/submit_dlc.sh
 ```
 
+> 控制台点选创建的完整对照表见 **[CONSOLE.md](CONSOLE.md)**。
+>
 > ⚠️ CLI 参数名（`--code-source`、`--dataset` 的只读写法）请用
 > `pai dlc job submit --help` 核对。DLC CLI 不同版本有调整，
 > 控制台界面则稳定——控制台里对应「代码配置」「数据集挂载」「输出挂载」三项。
