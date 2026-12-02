@@ -33,6 +33,65 @@ NAME=exp-rope ITERS=19073 DTYPE=bfloat16 bash /workspace/deploy/run_train.sh
 
 ---
 
+## 零·五、「机器上没有脚本」是怎么回事
+
+**DLC 容器是无状态的。** 每次启动都是全新容器，只有基础镜像里的东西。
+脚本不会「留在机器上」——必须每次从外部注入。
+
+PAI 提供三种注入方式：
+
+| 方式 | 机制 | 适用 |
+|---|---|---|
+| **代码配置**（推荐） | 任务启动时 PAI 自动从 Git 克隆到挂载点 | 正式训练，可固定 commit |
+| 镜像内置 | 自己构建 Dockerfile 把代码 COPY 进去 | 代码极少变动、追求启动速度 |
+| 命令里 clone | 启动命令第一句 `git clone` | 临时调试、没有代码配置时 |
+
+**如果任务已经启动了但没脚本**：运行中的 DLC 任务没有交互终端，**不能追加代码**，
+只能改配置重新提交。DSW（交互式建模）例外，见下。
+
+### 情况 A：DLC 训练任务没脚本
+
+改任务配置补上「代码配置」再提交，或者用下面这条自包含命令（已验证可跑通）：
+
+```
+git clone https://github.com/vipwzw/skypile-pretrain.git /workspace && cd /workspace && git checkout ea609bcc8a44569529279164b242d1bf7accc49e && NAME=smoke ITERS=20 bash deploy/run_train.sh
+```
+
+**必须 checkout 到具体 commit**，否则每次跑到的是分支头，实验无法复现。
+
+缺点：每个任务都要克隆一次，多机时每个节点都克隆，浪费时间且依赖网络。
+
+### 情况 B：DSW 实例没脚本
+
+DSW 有终端，工作目录可持久化。克隆一次即可：
+
+```bash
+cd /mnt/workspace
+git clone https://github.com/vipwzw/skypile-pretrain.git code
+cd code && git checkout ea609bcc8a44569529279164b242d1bf7accc49e
+```
+
+之后这个 DSW 里一直能用，改代码就 `git pull`。
+
+### 如果 DLC 访问不了 GitHub
+
+国内 DLC 访问 GitHub 经常很慢或超时。三个备选：
+
+1. **换国内托管**：把仓库导入 Gitee / 阿里云 Codeup，代码配置填新地址
+2. **代码打进镜像**：Dockerfile 里 `COPY . /workspace`，推到 ACR
+3. **OSS 中转**：代码打包成 tar 放 OSS，当数据集挂载，启动命令里解压
+
+```bash
+# 方案 3 的启动命令形态
+mkdir -p /workspace && tar -xf /mnt/data/code.tar -C /workspace && bash /workspace/deploy/run_train.sh
+```
+
+**判断方法**：先用一个最短任务测连通——启动命令填
+`timeout 20 git ls-remote https://github.com/vipwzw/skypile-pretrain.git`
+能看到 commit hash 就通，超时就换托管。
+
+---
+
 ## 一、数据准备任务
 
 ### 存储挂载
