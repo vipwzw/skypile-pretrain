@@ -152,7 +152,8 @@ def main():
     ap.add_argument("--out-dir", required=True, help="可写挂载下的输出目录")
     ap.add_argument("--num-shards", type=int, default=42, help="下载多少个分片（共 42 个）")
     ap.add_argument("--revision", default=DEFAULT_REVISION)
-    ap.add_argument("--tokenizer-sample", type=int, default=200000)
+    ap.add_argument("--tokenizer-sample", type=int, default=50000,
+                    help="训练分词器用的文档数。5 万篇约 6700 万字符，足够训 32K BPE；\n                          >=20 万篇实测内存超 14GB 且未跑完，需大内存实例")
     args = ap.parse_args()
 
     out = Path(args.out_dir)

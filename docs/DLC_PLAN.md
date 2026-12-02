@@ -105,15 +105,35 @@ ModelScope 是数据集托管平台，不是存储后端。
 方案 B 的好处：`modelscope download` 在容器内可用，实测 **131MB/s**；
 30.9GB 全量下载只要 4 分钟，比从笔记本上传快得多。且准备只做一次，训练任务反复只读复用。
 
+提交准备任务（不要用训练用的 `submit_dlc.sh`）：
+
 ```bash
-# 在 DLC 里跑一次准备任务（不是训练任务）
-python deploy/prepare_dataset.py \
-    --out-dir /mnt/output/skypile-data \
-    --num-shards 42
+NUM_SHARDS=42 \
+  IMAGE=... CODE_SOURCE_ID=... OUT_ID=... \
+  bash deploy/submit_prepare.sh
 ```
+
+与训练任务的差异：不需要数据挂载（自己从 ModelScope 下）、不需要 GPU、
+只要一个可写输出挂载、跑一次即可。
 
 **实测耗时（1 个分片）**：下载 6s + 分词器训练 100s + tokenize 147s = 263s。
 按 42 分片线性外推约 **1.8 小时**，产出约 **10.4B token**。
+
+**资源需求（实测内存）**：
+
+| 分词器样本 | 峰值内存 | 状态 |
+|---|---|---|
+| 5,000 篇 | 2.75 GB | 已验证通过 |
+| 50,000 篇 | ~3 GB | 已验证通过（脚本默认） |
+| 200,000 篇 | >14.7 GB | **未跑完**（两次均被 SIGTERM 终止，非 OOM） |
+
+内存主要花在 `tokenizers` 构建词表时的去重哈希表上，随词表大小饱和（词表固定 32K）。
+
+**默认取 50,000 篇**：约 6,700 万字符，对 32K BPE 是足够充分的样本。
+调大 `TOKENIZER_SAMPLE` 前请确保实例内存余量充足——20 万篇在 32GB 机器上
+仍未跑完，建议直接留在 5 万，收益本来就递减。
+
+**CPU 数量影响 tokenize 速度**：单分片 147s 是在 8 核上测的，核数翻倍大致线性加速。
 
 **可复现性**：脚本默认固定数据集 revision
 `abc67b4404574981724d6f934739d41dda74089c`，不跟 master，并把
