@@ -1,0 +1,337 @@
+# PAI-DLC 分布式训练方案
+
+> 代码走 Git 版本管理，数据挂通用数据集只读，检查点写独立可写挂载。
+> 单卡机（V100 16GB）只做概念验证与消融筛查，正式训练上 DLC。
+
+---
+
+## 一、为什么这么设计
+
+| 内容 | 来源 | 为什么 |
+|---|---|---|
+| **代码** | Git 仓库（PAI 代码配置） | **每个实验结果都能追溯到具体 commit**。这是评测协议的前提——如果你不知道某个 loss 是哪个版本的代码跑出来的，噪声底和消融都失去意义 |
+| **数据** | 通用数据集挂载，只读 | 训练数据不该被任何进程修改。只读挂载从机制上杜绝了"误写数据集"这类事故 |
+| **输出** | 独立可写挂载 | 只读数据挂载下写不了检查点，必须单独挂 |
+
+**关键约束**：PAI 的数据集挂载，公共数据集**只支持只读**。所以 `--out_dir` 绝不能落在 `/mnt/data` 下面，否则训练跑完才发现存不下。`preflight_dlc.py` 会拦这一项。
+
+---
+
+## 二、整体架构
+
+```
+Git 仓库 ──(PAI 代码配置)──> /workspace       只读，每次任务自动克隆
+通用数据集 ─(数据集挂载)───> /mnt/data        只读
+输出数据集 ─(数据集挂载)───> /mnt/output      读写
+
+DLC 启动:
+  cd /workspace
+  python deploy/preflight_dlc.py --data-root /mnt/data --out-dir /mnt/output/<name>
+  cd /workspace/nanoGPT && torchrun --nproc_per_node=8 train.py --out_dir=/mnt/output/<name>
+```
+
+---
+
+## 三、前置准备
+
+### 3.1 代码推送到 Git
+
+```bash
+cd skypile-pretrain
+git init
+git add -A
+git commit -m "baseline: 109M GPT on Skypile, fp16 + compile"
+git remote add origin <你的仓库地址>
+git push -u origin main
+```
+
+**仓库可访问性**：DLC 需要能从公网克隆。
+- 国内建议用 **Codeup / Gitee**，或阿里云内的镜像仓库
+- GitHub 在国内可能很慢或不通
+- 私有仓库需要配置访问 Token（代码配置里填）
+
+### 3.2 创建 PAI 代码配置
+
+控制台：**AI资产 > 代码配置 > 新建**
+
+| 字段 | 填什么 |
+|---|---|
+| 代码仓库 | 仓库 HTTPS 地址 |
+| 代码分支 | `main` |
+| **CodeCommit** | **填具体 commit hash，不要用分支头** |
+| 访问 Token | 私有仓库才需要 |
+| MountPath | `/workspace` |
+
+> **必须固定 commit**。用分支头的话，今天和下周同样的命令跑出来是不同的代码，
+> 实验无法复现，也违反评测协议的要求。
+> 建议：每个实验一个 commit，把 commit hash 记进结果表。
+
+### 3.3 注册通用数据集
+
+控制台：**AI资产 > 数据集 > 创建**
+
+- 数据源类型：OSS（或 NAS / CPFS）
+- 把 tokenize 好的数据传上去，目录结构：
+
+```
+<数据集根>/skypile/
+├── train.bin        # uint16 token 流，约 2.4GB
+├── val.bin
+└── meta.pkl         # {"vocab_size": 32000}
+```
+
+- 注册为**通用数据集**，记下数据集 ID（`d-xxxxxxxx`）
+
+再建一个**输出数据集**（可读写），用来放检查点。
+
+### 3.3.5 关于 ModelScope 数据源（重要）
+
+**PAI 的公共数据集没有预训练语料。** [官方文档](https://www.alibabacloud.com/help/zh/pai/user-guide/create-and-manage-datasets)
+里「公共数据集」页签内置的是 MMLU / CMMLU / GSM8K / C-Eval / HellaSwag / TruthfulQA 等
+**评测基准**，大小都在 MB 级（CMMLU 1.08MB、GSM8K 4.17MB、MMLU 166MB）。
+没有 Chinese-FineWeb-Edu / Skypile 这类 GB～TB 级训练语料。
+
+**ModelScope 数据集也不能直接挂载到 DLC。** DLC 的挂载来源只有
+OSS / NAS / CPFS 三种（[使用云存储](https://help.aliyun.com/zh/pai/use-cloud-storage-for-a-dlc-job)），
+ModelScope 是数据集托管平台，不是存储后端。
+
+**所以有两条路**：
+
+| 方案 | 流程 | 适用 |
+|---|---|---|
+| A. 本地上传 | 单卡机下载 → tokenize → 传 OSS → 注册数据集 | 数据量小（几 GB） |
+| **B. 云端准备**（推荐） | DLC 准备任务内 `modelscope download` → tokenize → 写可写挂载 → 注册数据集 | 数据量大 |
+
+方案 B 的好处：`modelscope download` 在容器内可用，实测 **131MB/s**；
+30.9GB 全量下载只要 4 分钟，比从笔记本上传快得多。且准备只做一次，训练任务反复只读复用。
+
+```bash
+# 在 DLC 里跑一次准备任务（不是训练任务）
+python deploy/prepare_dataset.py \
+    --out-dir /mnt/output/skypile-data \
+    --num-shards 42
+```
+
+**实测耗时（1 个分片）**：下载 6s + 分词器训练 100s + tokenize 147s = 263s。
+按 42 分片线性外推约 **1.8 小时**，产出约 **10.4B token**。
+
+**可复现性**：脚本默认固定数据集 revision
+`abc67b4404574981724d6f934739d41dda74089c`，不跟 master，并把
+revision / 分片清单 / token 数写进 `manifest.json`。
+这样「代码 git commit + 数据 revision」构成完整溯源。
+
+### 3.4 上传数据（方案 A，数据量小时用）
+
+```bash
+# 数据还在单卡机上，先传到 OSS
+export OSS_AK_ID=... OSS_AK_SECRET=...
+export OSS_ENDPOINT=https://oss-cn-hangzhou.aliyuncs.com
+export OSS_BUCKET=...
+
+python deploy/prepare_oss.py --dry-run    # 先看清单
+python deploy/prepare_oss.py              # 真传
+```
+
+传完后在控制台把 OSS 路径注册成通用数据集。
+
+### 3.5 镜像
+
+需要 `torch>=2.4`。如果镜像缺 `transformers` / `pyarrow`，在启动命令前加：
+
+```bash
+pip install -q -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple
+```
+
+---
+
+## 四、训练脚本的关键改动
+
+`nanoGPT/train.py` 已打好补丁（`deploy/patch_train_py.py`，原文件备份为 `train.py.bak`）：
+
+| 改动 | 原因 |
+|---|---|
+| `DATA_ROOT` 环境变量 | 数据路径不再硬编码 `./data` |
+| `estimate_loss` 所有 rank 参与 + allreduce | 消除 buffer 广播死锁隐患（见第七节） |
+| 检查点原子写（`.tmp` + `os.replace`） | DLC 机器随时可能被回收，避免写到一半产生损坏文件 |
+| 启动打印 `RANK / LOCAL_RANK / WORLD_SIZE` | 多机调试第一件事就是核对这个 |
+
+> **必须在 `nanoGPT/` 目录内运行 `train.py`**：它用
+> `exec(open('configurator.py').read())` 相对路径加载配置，
+> 在仓库根目录直接跑会报 `FileNotFoundError: configurator.py`。
+> `submit_dlc.sh` 里已经是 `cd ${CODE_ROOT}/nanoGPT`。
+>
+> 启动命令里同时设了 `PYTHONDONTWRITEBYTECODE=1`：
+> 否则 Python 会试图往**只读的代码挂载**里写 `__pycache__`。
+
+### 批量大小换算（实测更正）
+
+nanoGPT 的 DDP **自己在内部除以 world_size**：
+
+```python
+assert gradient_accumulation_steps % ddp_world_size == 0
+gradient_accumulation_steps //= ddp_world_size          # 注意这一行
+tokens_per_iter = gradient_accumulation_steps * ddp_world_size * batch_size * block_size
+```
+
+展开后 `tokens_per_iter = 传入值 × batch_size × block_size`，**与卡数无关**。
+
+**所以 `gradient_accumulation_steps` 永远填"单卡等效值" 64，不要按卡数手工除。**
+
+| 卡数 | 传入 grad_accum | 每 rank 实际 | tokens/iter |
+|---|---|---|---|
+| 1 | 64 | 64 | 524,288 |
+| 8 | 64 | 8 | 524,288 |
+| 32 | 64 | 2 | 524,288 |
+| 64 | 64 | 1 | 524,288 |
+
+约束：`64 % world_size == 0`，卡数只能取 1/2/4/8/16/32/64。
+
+已实测：`torchrun --nproc_per_node=1 --gradient_accumulation_steps=4`
+→ 输出 `tokens per iteration will be: 32,768`（= 4×8×1024），推导成立。
+
+---
+
+## 五、提交任务
+
+```bash
+export IMAGE=<训练镜像>
+export CODE_SOURCE_ID=<代码配置 ID>
+export DATA_ID=<数据通用数据集 ID>        # 只读
+export OUT_ID=<输出数据集 ID>            # 可写
+
+# 冒烟：先确认 preflight 全绿
+WORKER_COUNT=1 GPU=8 ITERS=20 bash deploy/submit_dlc.sh
+
+# 正式：10B token
+WORKER_COUNT=1 GPU=8 ITERS=19073 bash deploy/submit_dlc.sh
+
+# 多机：4 节点 × 8 卡
+WORKER_COUNT=4 GPU=8 ITERS=19073 bash deploy/submit_dlc.sh
+```
+
+> ⚠️ CLI 参数名（`--code-source`、`--dataset` 的只读写法）请用
+> `pai dlc job submit --help` 核对。DLC CLI 不同版本有调整，
+> 控制台界面则稳定——控制台里对应「代码配置」「数据集挂载」「输出挂载」三项。
+
+### 多机的环境变量语义
+
+DLC 注入的 `WORLD_SIZE` 是**节点数**，`RANK` 是**节点序号**；
+而 `torchrun` 给子进程设的 `WORLD_SIZE` 是**总进程数**。同名不同义。
+
+`submit_dlc.sh` 里用 `--nnodes=$WORLD_SIZE --node_rank=$RANK` 显式传递，
+避免混淆。**这条只能在多机环境验证**：先跑 1 节点确认，再上 2 节点，
+看 `[ddp]` 打印的 RANK 是否分别是 0 和 1。
+
+### 监控
+
+```bash
+pai dlc job list
+pai dlc job logs <job-id> -f
+pai dlc job stop <job-id>
+```
+
+---
+
+## 六、规模与成本
+
+| 阶段 | 模型 | token | 卡数 | 预计时长 |
+|---|---|---|---|---|
+| 消融筛查 | 10~50M | 100M | 1×8 | 10 分钟 |
+| 中等验证 | 109M | 1.2B | 1×8 | 30 分钟 |
+| 正式训练 | 109M | 10B | 1×8 | 约 5 小时 |
+| 正式训练 | 500M | 20B | 4×8 | 约 12 小时 |
+
+单卡 V100 实测 70.9 ktok/s（grad_accum=64、compile、fp16，7.39 s/iter）。
+
+成本控制：
+- **永远先 `ITERS=20` 冒烟**，别一上来提交几天任务
+- 抢占式实例便宜很多，但必须假设随时被回收 → 原子写 + 频繁存点
+- 每个实验记录 commit hash + 配置 + 结果，否则数据白跑
+
+---
+
+## 七、已在单卡机验证的内容
+
+分布式环境还没上云，但最易出错的逻辑已经在 CPU + gloo 多进程上验证过。
+
+### 已验证 PASS
+
+| 项目 | 方法 | 结果 |
+|---|---|---|
+| DDP 梯度同步 | 2 进程 gloo，比较两 rank 梯度 | `max|Δ| = 0.0` |
+| torchrun 启动路径 | `--nproc_per_node=1` | loss 与普通 `python train.py` 逐位相同 |
+| 完整 DLC 配置冒烟 | grad_accum=64 + compile + fp16 | `tokens/iter=524288`，MFU 17.5%，7.39s/iter |
+| 数据路径改造 | `DATA_ROOT` | 正确读到 vocab_size=32000 |
+| 检查点原子写 | `os.replace` | 正常落盘 |
+| 环境预检 | `preflight_dlc.py` | 6 PASS / 3 WARN / 0 FAIL |
+| 只读冲突检测 | 输出路径放在数据挂载下 | 正确 FAIL |
+| **DLC 三挂载布局模拟** | 代码只读 + 数据只读 + 输出可写，跑完整启动命令 | 预检通过，训练正常，检查点 1.32GB 写入输出挂载 |
+| 只读挂载不被污染 | `PYTHONDONTWRITEBYTECODE=1` | 未生成 `__pycache__` |
+
+> 模拟的局限：容器内是 root，`chmod a-w` 挡不住 root 写入。
+> 真实 DLC 的只读是文件系统驱动层强制的，比权限位更硬。
+> 所以「数据挂载」那一项在模拟里显示 WARN（可写），在真实环境会变成 PASS（只读）。
+
+### 排查出的潜伏死锁
+
+原版 `estimate_loss()` 只在 `master_process` 上跑，而 DDP 默认 `broadcast_buffers=True`。
+模型若有注册的 buffer，只有 rank 0 前向时 rank 0 会卡在 buffer 广播的集合通信上，
+**永久死锁**（已用带 buffer 的模型复现，20 秒超时）。
+
+**当前侥幸没触发**：nanoGPT 的 causal mask buffer 只在
+`hasattr(F, 'scaled_dot_product_attention')` 为 False 时才注册。
+PyTorch 2.x 都有 SDPA，所以 buffer 数为 0。
+
+**但这是定时炸弹**：一旦加 RoPE（需要位置缓存 buffer）、加自定义 mask，
+或镜像的 PyTorch 缺 SDPA，死锁立刻出现。已改成所有 rank 参与 + allreduce。
+
+### 排查出的静默错误
+
+改 `DATA_ROOT` 时发现：新目录下缺 `meta.pkl` 时 `train.py` **不报错**，
+静默退回 50304 词表，模型从 109.53M 变成 123.59M。日志一切正常，模型完全不可用。
+
+`preflight_dlc.py` 专门拦这一项，并作为启动命令的第一道关卡。
+
+---
+
+## 八、检查清单
+
+已完成（本地验证）：
+
+- [x] `train.py` 数据路径改 `DATA_ROOT`
+- [x] `estimate_loss` 所有 rank 参与，消除死锁隐患
+- [x] 检查点原子写
+- [x] 启动打印分布式身份
+- [x] torchrun 启动路径验证
+- [x] DDP 梯度同步验证
+- [x] 环境预检（含只读冲突检测）
+- [x] 代码仓库结构 + `.gitignore` + `requirements.txt`
+
+待你在云上完成：
+
+- [ ] 仓库推到 Codeup/Gitee，确认 DLC 能克隆
+- [ ] 创建代码配置，**固定 commit hash**
+- [ ] 数据方案二选一：
+  - A) 传 OSS，注册成通用数据集（只读）
+  - B) 跑 `prepare_dataset.py` 云端准备，再把输出目录注册成通用数据集
+- [ ] 创建输出数据集（可写）
+- [ ] 确认镜像有 `torch>=2.4`
+- [ ] `ITERS=20` 单机 8 卡冒烟，**先看 preflight 全绿**
+- [ ] 核对 8 卡 20 步 loss 与单卡 20 步 loss 一致
+- [ ] 2 节点冒烟，确认 `[ddp]` 的 RANK 是 0/1
+- [ ] 正式训练，确认检查点写回输出挂载
+- [ ] 拉回 checkpoint 跑 `eval/eval_protocol.py` 核对口径
+
+---
+
+## 九、和评测体系的衔接
+
+DLC 训完的检查点：
+
+1. **L1 快速评测**：拉回本地，`eval/eval_protocol.py` 算固定窗口 loss
+2. **L2 对外评测**：`eval/export_hf.py` 导出 HF 格式 → 注册到 PAI 模型资产 → ModelEval
+
+两条路共用同一份导出产物，保证口径一致。
+
+**每个实验请记录三元组**：`commit hash` + `配置` + `val_loss`。
+没有这个，消融结果无法回溯，噪声底也就白测了。

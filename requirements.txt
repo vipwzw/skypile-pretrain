@@ -1,0 +1,16 @@
+# 训练与评测依赖
+# 安装：pip install -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple
+
+# 训练必需
+torch>=2.4
+numpy>=1.24
+
+# 数据准备 / 评测
+pyarrow>=14.0
+transformers>=4.40
+tokenizers>=0.15
+tiktoken>=0.6
+
+# 可选
+# vllm>=0.6          # ModelEval 要求 vLLM 能加载；本地验证导出时用
+# oss2>=2.18         # 如需自己操作 OSS

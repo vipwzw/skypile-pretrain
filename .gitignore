@@ -1,0 +1,31 @@
+# 模型权重与训练产物
+*.pt
+*.bin
+*.safetensors
+models/
+out*/
+abl/
+runs/
+
+# 评测结果（体积大，但需要时可用 --out 指定仓库外路径）
+eval/runs/*.json
+
+# 数据
+data/
+tokenizer.json
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# 编辑器 / 系统
+.vscode/
+.idea/
+.DS_Store
+
+# 日志
+*.log
+nohup.out
