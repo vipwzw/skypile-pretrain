@@ -10,20 +10,22 @@
 ### 数据准备任务（CPU，跑一次）
 
 ```
-cd /workspace && python deploy/prepare_dataset.py --out-dir /mnt/output/skypile-data --num-shards 42
+cd /root/code && python deploy/prepare_dataset.py --out-dir /mnt/data/output/skypile-data --num-shards 42
 ```
 
 ### 训练任务（GPU）
 
 ```
-bash /workspace/deploy/run_train.sh
+bash /root/code/deploy/run_train.sh
 ```
 
 需要改参数就在前面加环境变量：
 
 ```
-NAME=smoke ITERS=20 bash /workspace/deploy/run_train.sh
-NAME=exp-rope ITERS=19073 DTYPE=bfloat16 bash /workspace/deploy/run_train.sh
+NAME=smoke ITERS=20 bash /root/code/deploy/run_train.sh
+NAME=exp-rope ITERS=19073 DTYPE=bfloat16 bash /root/code/deploy/run_train.sh
+# 10 worker × 1 卡（每节点 1 张 A10 24G）：grad_accum 自动降到 60，ITERS 自动按 10B token 推算
+NAME=skypile-109m-10x1 bash /root/code/deploy/run_train.sh
 ```
 
 > 训练为什么用脚本而不是把长命令贴进控制台：
@@ -54,7 +56,7 @@ PAI 提供三种注入方式：
 改任务配置补上「代码配置」再提交，或者用下面这条自包含命令（已验证可跑通）：
 
 ```
-git clone https://github.com/vipwzw/skypile-pretrain.git /workspace && cd /workspace && git checkout ea609bcc8a44569529279164b242d1bf7accc49e && NAME=smoke ITERS=20 bash deploy/run_train.sh
+git clone https://github.com/vipwzw/skypile-pretrain.git /root/code && cd /root/code && git checkout ea609bcc8a44569529279164b242d1bf7accc49e && NAME=smoke ITERS=20 bash deploy/run_train.sh
 ```
 
 **必须 checkout 到具体 commit**，否则每次跑到的是分支头，实验无法复现。
@@ -78,12 +80,12 @@ cd code && git checkout ea609bcc8a44569529279164b242d1bf7accc49e
 国内 DLC 访问 GitHub 经常很慢或超时。三个备选：
 
 1. **换国内托管**：把仓库导入 Gitee / 阿里云 Codeup，代码配置填新地址
-2. **代码打进镜像**：Dockerfile 里 `COPY . /workspace`，推到 ACR
+2. **代码打进镜像**：Dockerfile 里 `COPY . /root/code`，推到 ACR
 3. **OSS 中转**：代码打包成 tar 放 OSS，当数据集挂载，启动命令里解压
 
 ```bash
 # 方案 3 的启动命令形态
-mkdir -p /workspace && tar -xf /mnt/data/code.tar -C /workspace && bash /workspace/deploy/run_train.sh
+mkdir -p /root/code && tar -xf /mnt/data/code.tar -C /root/code && bash /root/code/deploy/run_train.sh
 ```
 
 **判断方法**：先用一个最短任务测连通——启动命令填
@@ -98,10 +100,11 @@ mkdir -p /workspace && tar -xf /mnt/data/code.tar -C /workspace && bash /workspa
 
 | 挂载项 | 选择 | 挂载路径 | 权限 |
 |---|---|---|---|
-| 代码配置 | 你创建的 Git 代码配置 | `/workspace` | 只读 |
-| 数据集 | **输出数据集**（可写） | `/mnt/output` | 读写 |
+| 代码配置 | 你创建的 Git 代码配置 | `/root/code` | 可写 |
+| 数据集 | **可写数据集**（产物落这里） | `/mnt/data` | 读写 |
 
 **不需要挂数据数据集**——准备任务自己从 ModelScope 下载。
+产物在 `/mnt/data/output/skypile-data/`，完成后把这个目录注册成通用数据集。
 
 ### 资源
 
@@ -114,7 +117,7 @@ mkdir -p /workspace && tar -xf /mnt/data/code.tar -C /workspace && bash /workspa
 ### 环境信息 → 启动命令
 
 ```
-cd /workspace && python deploy/prepare_dataset.py --out-dir /mnt/output/skypile-data --num-shards 42
+cd /root/code && python deploy/prepare_dataset.py --out-dir /mnt/data/output/skypile-data --num-shards 42
 ```
 
 先验证链路可以用 `--num-shards 1 --tokenizer-sample 5000`，约 5 分钟出结果。
@@ -125,7 +128,7 @@ cd /workspace && python deploy/prepare_dataset.py --out-dir /mnt/output/skypile-
 缺 `modelscope` 的话命令前加：
 
 ```
-pip install -q modelscope -i https://mirrors.aliyun.com/pypi/simple && cd /workspace && python deploy/prepare_dataset.py ...
+pip install -q modelscope -i https://mirrors.aliyun.com/pypi/simple && cd /root/code && python deploy/prepare_dataset.py ...
 ```
 
 ---
@@ -136,11 +139,11 @@ pip install -q modelscope -i https://mirrors.aliyun.com/pypi/simple && cd /works
 
 | 挂载项 | 选择 | 挂载路径 | 权限 |
 |---|---|---|---|
-| 代码配置 | 同一份 Git 代码配置 | `/workspace` | 只读 |
-| 数据集 | **数据通用数据集**（准备任务的产物注册而来） | `/mnt/data` | 只读 |
-| 数据集 | **输出数据集** | `/mnt/output` | 读写 |
+| 代码配置 | 同一份 Git 代码配置 | `/root/code` | 可写 |
+| 数据集 | **数据通用数据集**（准备任务的产物注册而来） | `/mnt/data` | 读写 |
 
-**三个挂载缺一不可**。只读的数据挂载下写不了检查点，输出必须单独挂。
+**两个挂载就够**。数据挂载本身可写，检查点直接写 `/mnt/data/output/<NAME>`；
+如果以后把数据挂载改成只读，就必须另挂一个可写挂载并用 `OUT_ROOT` 指过去。
 
 ### 资源
 
@@ -155,19 +158,19 @@ pip install -q modelscope -i https://mirrors.aliyun.com/pypi/simple && cd /works
 冒烟（20 步，确认环境）：
 
 ```
-NAME=smoke ITERS=20 bash /workspace/deploy/run_train.sh
+NAME=smoke ITERS=20 bash /root/code/deploy/run_train.sh
 ```
 
 正式训练：
 
 ```
-NAME=skypile-109m ITERS=19073 bash /workspace/deploy/run_train.sh
+NAME=skypile-109m ITERS=19073 bash /root/code/deploy/run_train.sh
 ```
 
 多机（Worker 数量填 N 后，命令不变）：
 
 ```
-NAME=skypile-109m-4x8 ITERS=19073 bash /workspace/deploy/run_train.sh
+NAME=skypile-109m-4x8 ITERS=19073 bash /root/code/deploy/run_train.sh
 ```
 
 脚本会自己读 `WORLD_SIZE` / `RANK` / `MASTER_ADDR` / `MASTER_PORT` 判断单机还是多机。
@@ -183,7 +186,7 @@ NAME=skypile-109m-4x8 ITERS=19073 bash /workspace/deploy/run_train.sh
 V100 上要写：
 
 ```
-NAME=skypile-109m DTYPE=float16 ITERS=19073 bash /workspace/deploy/run_train.sh
+NAME=skypile-109m DTYPE=float16 ITERS=19073 bash /root/code/deploy/run_train.sh
 ```
 
 > `torch.cuda.is_bf16_supported()` 在 V100 上会误报 True，
@@ -196,7 +199,9 @@ NAME=skypile-109m DTYPE=float16 ITERS=19073 bash /workspace/deploy/run_train.sh
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `NAME` | `skypile-<时间>` | 作业名，也是输出子目录名 |
-| `ITERS` | 19073 | 19073 × 524288 ≈ 10B token |
+| `ITERS` | 按 `TOKENS` 推算 | 例：8 卡 19073 步、10 卡 20345 步，都约 10B token |
+| `TOKENS` | `10000000000` | token 预算，只在没给 `ITERS` 时用来推算步数 |
+| `GRAD_ACCUM` | 自动 | 自动取 ≤64 且能被 world_size 整除的值：8 卡 → 64，10 卡 → 60 |
 | `DTYPE` | `bfloat16` | V100 必须改 `float16` |
 | `LR` | `6e-4` | 峰值学习率 |
 | `MIN_LR` | `6e-5` | 余弦衰减终点 |
@@ -204,12 +209,19 @@ NAME=skypile-109m DTYPE=float16 ITERS=19073 bash /workspace/deploy/run_train.sh
 | `EVAL_INTERVAL` | 250 | 每多少步评估+存点 |
 | `EVAL_ITERS` | 50 | 评估用多少 batch |
 | `EXTRA_ARGS` | 空 | 追加给 train.py，如 `--n_layer=16` |
-| `CODE_ROOT` | `/workspace` | 代码挂载点 |
-| `DATA_ROOT` | `/mnt/data` | 数据挂载点 |
-| `OUT_ROOT` | `/mnt/output` | 输出挂载点 |
+| `CODE_ROOT` | `/root/code` | 代码挂载点 |
+| `DATA_ROOT` | `/mnt/data` | 数据挂载点（可写） |
+| `OUT_ROOT` | `${DATA_ROOT}/output` | 输出目录，默认 `/mnt/data/output` |
 
-批量大小是固定的：`batch_size=8 × block_size=1024 × grad_accum=64 = 524288 token/步`。
-`grad_accum` 不要按卡数手工除——nanoGPT 内部会自己除 world_size。
+批量大小是固定的：`batch_size=8 × block_size=1024 × grad_accum`，与卡数无关。
+`grad_accum` 不要按卡数手工除——nanoGPT 内部会自己除 world_size；
+但传入值必须能被 world_size 整除，所以脚本自动取整：
+
+| 卡数 | 传入 grad_accum | 每卡实际 | tokens/步 |
+|---|---|---|---|
+| 1 / 8 / 64 | 64 | 64 / 8 / 1 | 524,288 |
+| 10（本方案 10 worker × 1 A10） | 60 | 6 | 491,520 |
+| 80（10 worker × 8 卡） | 80 | 1 | 655,360 |
 
 ---
 
@@ -242,8 +254,8 @@ number of parameters: 109.53M
 |---|---|
 | `vocab_size = 32000` | 如果是 50304，说明 `meta.pkl` 没挂上，模型参数会变成 123.59M |
 | `number of parameters: 109.53M` | 对不上就是词表错了 |
-| `tokens per iteration: 524,288` | 对不上说明 `grad_accum` 被手工除过 |
-| `WORLD_SIZE=8`（8 卡时） | `[ddp]` 打印的应该是总进程数，不是节点数 |
+| `tokens per iteration: 491,520` | 10 卡时自动 `grad_accum=60` 的预期值；8 卡是 524,288。对不上说明 `grad_accum` 被手工除过 |
+| `WORLD_SIZE=10`（10 个 1 卡 worker） | `[ddp]` 打印的应该是总进程数（节点数 × 每节点卡数），不是节点数 |
 
 任何一项不对，**立刻停任务**，别等它跑完。
 
@@ -255,7 +267,7 @@ number of parameters: 109.53M
 |---|---|---|
 | `FileNotFoundError: configurator.py` | 在仓库根目录跑了 `train.py` | 用 `run_train.sh`，它会 `cd nanoGPT` |
 | `number of parameters: 123.59M` | 缺 `meta.pkl` | 检查数据挂载路径和 `dataset` 名字 |
-| 预检 `输出目录: FAIL` | 输出路径落在只读数据挂载下 | 改成 `/mnt/output/...` |
+| 预检 `输出目录: FAIL` | 输出目录不可写 | 确认 `/mnt/data` 是读写挂载，或把 `OUT_ROOT` 指到其它可写挂载 |
 | 任务卡住不动 | 多机 rendezvous 没配好 | 先只跑 1 个 worker |
 | `NCCL error` / 显存不足 | batch 太大或不匹配卡型 | `batch_size` 固定 8，先别动 |
 | 训练慢 6 倍 | V100 上用了 bf16 | `DTYPE=float16` |

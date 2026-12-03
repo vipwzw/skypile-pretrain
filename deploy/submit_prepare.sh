@@ -4,9 +4,9 @@
 # 和训练任务的区别
 # ----------------
 # - 不需要数据挂载（本任务自己从 ModelScope 下载）
-# - 只需要一个可写输出挂载
+# - 只需要一个可写挂载（/mnt/data，产物落 /mnt/data/output）
 # - 不需要 GPU，CPU 实例即可（tokenize 是 CPU 密集）
-# - 只需跑一次，产物注册成通用数据集后，所有训练任务只读复用
+# - 只需跑一次，产物注册成通用数据集后，训练任务复用
 #
 # 用法
 # ----
@@ -28,6 +28,8 @@
 #   TOKENIZER_SAMPLE 训练分词器用的文档数，默认 50000（已验证；20 万篇需 >14GB 且未验证）
 #   NAME             作业名
 #   CPU / MEMORY     实例规格，默认 8 核 32GB
+#   CODE_ROOT        代码挂载点，默认 /root/code
+#   OUT_ROOT         产物目录，默认 /mnt/data/output
 #
 # 说明
 # ----
@@ -46,8 +48,8 @@ MEMORY="${MEMORY:-32768}"
 : "${CODE_SOURCE_ID:?必须设置 CODE_SOURCE_ID}"
 : "${OUT_ID:?必须设置 OUT_ID（输出数据集，可写）}"
 
-CODE_ROOT="/workspace"
-OUT_ROOT="/mnt/output"
+CODE_ROOT="${CODE_ROOT:-/root/code}"            # 代码挂载点，可写
+OUT_ROOT="${OUT_ROOT:-/mnt/data/output}"        # 产物目录，落在可写数据挂载下
 
 echo "=============================================="
 echo "作业名      : $NAME"
@@ -94,6 +96,6 @@ echo "已提交。"
 echo "  pai dlc job logs <job-id> -f"
 echo
 echo "完成后（重要）："
-echo "  1. 把 ${OUT_ROOT}/${NAME} 这个目录注册成 PAI 通用数据集（只读）"
+echo "  1. 把 ${OUT_ROOT}/${NAME} 这个目录注册成 PAI 通用数据集（训练任务挂到 /mnt/data，读写）"
 echo "  2. 训练任务里 DATA_ROOT 指向其父目录，dataset 参数用 'skypile'"
 echo "  3. 把 manifest.json 里的 revision 记进实验记录，保证溯源"

@@ -1,6 +1,6 @@
 # PAI-DLC 分布式训练方案
 
-> 代码走 Git 版本管理，数据挂通用数据集只读，检查点写独立可写挂载。
+> 代码在 `/root/code`（可写），数据与检查点共用 `/mnt/data`（可写），检查点写 `/mnt/data/output/<name>`。
 > 单卡机（V100 16GB）只做概念验证与消融筛查，正式训练上 DLC。
 
 ---
@@ -9,25 +9,24 @@
 
 | 内容 | 来源 | 为什么 |
 |---|---|---|
-| **代码** | Git 仓库（PAI 代码配置） | **每个实验结果都能追溯到具体 commit**。这是评测协议的前提——如果你不知道某个 loss 是哪个版本的代码跑出来的，噪声底和消融都失去意义 |
-| **数据** | 通用数据集挂载，只读 | 训练数据不该被任何进程修改。只读挂载从机制上杜绝了"误写数据集"这类事故 |
-| **输出** | 独立可写挂载 | 只读数据挂载下写不了检查点，必须单独挂 |
+| **代码** | `/root/code`（代码挂载或镜像内置，可写） | **每个实验结果都能追溯到具体 commit**。这是评测协议的前提——如果你不知道某个 loss 是哪个版本的代码跑出来的，噪声底和消融都失去意义 |
+| **数据** | `/mnt/data`（可写挂载，如 NAS/CPFS 或读写数据集） | 数据集中放在一个挂载里，训练任务同时往同盘写检查点，少配一个挂载 |
+| **输出** | `/mnt/data/output/<name>` | 与数据同盘；需要分开时用 `OUT_ROOT` 指到其它可写挂载 |
 
-**关键约束**：PAI 的数据集挂载，公共数据集**只支持只读**。所以 `--out_dir` 绝不能落在 `/mnt/data` 下面，否则训练跑完才发现存不下。`preflight_dlc.py` 会拦这一项。
+**关键约束**：如果数据挂载是**只读**的（例如只读数据集），`--out_dir` 绝不能落在 `/mnt/data` 下面，必须另挂可写挂载。`preflight_dlc.py` 不靠路径猜——它直接实测输出目录能不能写，写不进去就 FAIL。
 
 ---
 
 ## 二、整体架构
 
 ```
-Git 仓库 ──(PAI 代码配置)──> /workspace       只读，每次任务自动克隆
-通用数据集 ─(数据集挂载)───> /mnt/data        只读
-输出数据集 ─(数据集挂载)───> /mnt/output      读写
+代码 ──(代码挂载 / 镜像内置)──> /root/code        可写，启动命令用这个路径
+数据集 ─(数据集挂载)─────────> /mnt/data          读写（数据 + 检查点同盘）
 
 DLC 启动:
-  cd /workspace
-  python deploy/preflight_dlc.py --data-root /mnt/data --out-dir /mnt/output/<name>
-  cd /workspace/nanoGPT && torchrun --nproc_per_node=8 train.py --out_dir=/mnt/output/<name>
+  cd /root/code
+  python deploy/preflight_dlc.py --data-root /mnt/data --out-dir /mnt/data/output/<name>
+  cd /root/code/nanoGPT && torchrun --nproc_per_node=8 train.py --out_dir=/mnt/data/output/<name>
 ```
 
 ---
@@ -60,7 +59,7 @@ git push -u origin main
 | 代码分支 | `main` |
 | **CodeCommit** | **填具体 commit hash，不要用分支头** |
 | 访问 Token | 私有仓库才需要 |
-| MountPath | `/workspace` |
+| MountPath | `/root/code` |
 
 > **必须固定 commit**。用分支头的话，今天和下周同样的命令跑出来是不同的代码，
 > 实验无法复现，也违反评测协议的要求。
@@ -82,7 +81,7 @@ git push -u origin main
 
 - 注册为**通用数据集**，记下数据集 ID（`d-xxxxxxxx`）
 
-再建一个**输出数据集**（可读写），用来放检查点。
+训练任务里把它读写挂载到 `/mnt/data`（权限选读写），检查点写 `/mnt/data/output/<name>`。
 
 ### 3.3.5 关于 ModelScope 数据源（重要）
 
@@ -103,7 +102,7 @@ ModelScope 是数据集托管平台，不是存储后端。
 | **B. 云端准备**（推荐） | DLC 准备任务内 `modelscope download` → tokenize → 写可写挂载 → 注册数据集 | 数据量大 |
 
 方案 B 的好处：`modelscope download` 在容器内可用，实测 **131MB/s**；
-30.9GB 全量下载只要 4 分钟，比从笔记本上传快得多。且准备只做一次，训练任务反复只读复用。
+30.9GB 全量下载只要 4 分钟，比从笔记本上传快得多。且准备只做一次，训练任务反复复用。
 
 提交准备任务（不要用训练用的 `submit_dlc.sh`）：
 
@@ -185,8 +184,8 @@ oss://<bucket>/bigmodel/data/skypile/train.bin
                             /meta.pkl
 ```
 
-数据集在控制台选 `bigmodel/data` 这一级，挂载到 `/mnt/data`，
-训练时 `DATA_ROOT=/mnt/data`。
+数据集在控制台选 `bigmodel/data` 这一级，挂载到 `/mnt/data`（权限选读写），
+训练时 `DATA_ROOT=/mnt/data`，检查点写 `/mnt/data/output/<name>`。
 
 **RAM 最小权限策略**（只允许往这一个 bucket 写）：
 
@@ -249,7 +248,7 @@ pip install -q -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple
 > `submit_dlc.sh` 里已经是 `cd ${CODE_ROOT}/nanoGPT`。
 >
 > 启动命令里同时设了 `PYTHONDONTWRITEBYTECODE=1`：
-> 否则 Python 会试图往**只读的代码挂载**里写 `__pycache__`。
+> 否则 Python 会往代码目录里写 `__pycache__`，污染挂载（代码目录只读时会直接报错）。
 
 ### 批量大小换算（实测更正）
 
@@ -263,16 +262,20 @@ tokens_per_iter = gradient_accumulation_steps * ddp_world_size * batch_size * bl
 
 展开后 `tokens_per_iter = 传入值 × batch_size × block_size`，**与卡数无关**。
 
-**所以 `gradient_accumulation_steps` 永远填"单卡等效值" 64，不要按卡数手工除。**
+**所以 `gradient_accumulation_steps` 填"单卡等效值"，不要按卡数手工除。**
+但它必须能被 world_size 整除；`run_train.sh` 会自动取 ≤64 且能被整除的值：
 
 | 卡数 | 传入 grad_accum | 每 rank 实际 | tokens/iter |
 |---|---|---|---|
 | 1 | 64 | 64 | 524,288 |
 | 8 | 64 | 8 | 524,288 |
+| 10（10 worker × 1 卡） | 60（自动） | 6 | 491,520 |
 | 32 | 64 | 2 | 524,288 |
 | 64 | 64 | 1 | 524,288 |
 
-约束：`64 % world_size == 0`，卡数只能取 1/2/4/8/16/32/64。
+约束：`grad_accum % world_size == 0`。10 卡时 64 不整除，若显式传 64 会直接触发
+`assert gradient_accumulation_steps % ddp_world_size == 0` 退出；
+脚本自动降为 60，并按 `TOKENS=10B` 把 ITERS 从 19073 调到 20345（token 预算不变）。
 
 已实测：`torchrun --nproc_per_node=1 --gradient_accumulation_steps=4`
 → 输出 `tokens per iteration will be: 32,768`（= 4×8×1024），推导成立。
@@ -284,8 +287,7 @@ tokens_per_iter = gradient_accumulation_steps * ddp_world_size * batch_size * bl
 ```bash
 export IMAGE=<训练镜像>
 export CODE_SOURCE_ID=<代码配置 ID>
-export DATA_ID=<数据通用数据集 ID>        # 只读
-export OUT_ID=<输出数据集 ID>            # 可写
+export DATA_ID=<数据数据集 ID>            # 读写挂载到 /mnt/data
 
 # 冒烟：先确认 preflight 全绿
 WORKER_COUNT=1 GPU=8 ITERS=20 bash deploy/submit_dlc.sh
@@ -295,13 +297,19 @@ WORKER_COUNT=1 GPU=8 ITERS=19073 bash deploy/submit_dlc.sh
 
 # 多机：4 节点 × 8 卡
 WORKER_COUNT=4 GPU=8 ITERS=19073 bash deploy/submit_dlc.sh
+
+# 10 worker × 1 卡（每节点 1 张 A10 24GB）
+WORKER_COUNT=10 GPU=1 ITERS=20345 bash deploy/submit_dlc.sh
 ```
+
+> 10 × 1 卡是跨节点 DDP：109M 模型每 6 个 micro-step 做一次全参数 allreduce，
+> 受节点间网络限制，实际吞吐通常不如 1 节点 8 卡。验证链路用 1 个 worker 就够。
 
 > 控制台点选创建的完整对照表见 **[CONSOLE.md](CONSOLE.md)**。
 >
-> ⚠️ CLI 参数名（`--code-source`、`--dataset` 的只读写法）请用
+> ⚠️ CLI 参数名（`--code-source`、`--dataset` 的读写写法）请用
 > `pai dlc job submit --help` 核对。DLC CLI 不同版本有调整，
-> 控制台界面则稳定——控制台里对应「代码配置」「数据集挂载」「输出挂载」三项。
+> 控制台界面则稳定——控制台里对应「代码配置」「数据集挂载」两项。
 
 ### 多机的环境变量语义
 
@@ -354,13 +362,14 @@ pai dlc job stop <job-id>
 | 数据路径改造 | `DATA_ROOT` | 正确读到 vocab_size=32000 |
 | 检查点原子写 | `os.replace` | 正常落盘 |
 | 环境预检 | `preflight_dlc.py` | 6 PASS / 3 WARN / 0 FAIL |
-| 只读冲突检测 | 输出路径放在数据挂载下 | 正确 FAIL |
-| **DLC 三挂载布局模拟** | 代码只读 + 数据只读 + 输出可写，跑完整启动命令 | 预检通过，训练正常，检查点 1.32GB 写入输出挂载 |
-| 只读挂载不被污染 | `PYTHONDONTWRITEBYTECODE=1` | 未生成 `__pycache__` |
+| 输出不可写检测 | 输出目录不可写 | 正确 FAIL |
+| **DLC 多挂载布局模拟**（旧布局） | 代码只读 + 数据只读 + 独立输出可写，跑完整启动命令 | 预检通过，训练正常，检查点 1.32GB 写入输出挂载 |
+| 挂载不被污染 | `PYTHONDONTWRITEBYTECODE=1` | 未生成 `__pycache__` |
 
-> 模拟的局限：容器内是 root，`chmod a-w` 挡不住 root 写入。
-> 真实 DLC 的只读是文件系统驱动层强制的，比权限位更硬。
-> 所以「数据挂载」那一项在模拟里显示 WARN（可写），在真实环境会变成 PASS（只读）。
+> 上面两条「布局模拟 / 只读」记录来自旧布局（代码、数据只读 + 独立输出挂载）。
+> 现在改为代码 `/root/code`、数据与输出共用可写挂载 `/mnt/data`，启动逻辑没变；
+> `preflight_dlc.py` 的输出检查也从「位于数据挂载下就 FAIL」改成「实测可写才 PASS」，
+> 所以数据与输出同盘时同样能通过。
 
 ### 排查出的潜伏死锁
 
@@ -394,7 +403,7 @@ PyTorch 2.x 都有 SDPA，所以 buffer 数为 0。
 - [x] 启动打印分布式身份
 - [x] torchrun 启动路径验证
 - [x] DDP 梯度同步验证
-- [x] 环境预检（含只读冲突检测）
+- [x] 环境预检（含输出可写性检测）
 - [x] 代码仓库结构 + `.gitignore` + `requirements.txt`
 
 待你在云上完成：
@@ -402,14 +411,14 @@ PyTorch 2.x 都有 SDPA，所以 buffer 数为 0。
 - [ ] 仓库推到 Codeup/Gitee，确认 DLC 能克隆
 - [ ] 创建代码配置，**固定 commit hash**
 - [ ] 数据方案二选一：
-  - A) 传 OSS，注册成通用数据集（只读）
+  - A) 传 OSS，注册成通用数据集（训练时挂到 /mnt/data，读写）
   - B) 跑 `prepare_dataset.py` 云端准备，再把输出目录注册成通用数据集
-- [ ] 创建输出数据集（可写）
+- [ ] 确认数据挂载是读写（检查点与数据同盘）
 - [ ] 确认镜像有 `torch>=2.4`
 - [ ] `ITERS=20` 单机 8 卡冒烟，**先看 preflight 全绿**
 - [ ] 核对 8 卡 20 步 loss 与单卡 20 步 loss 一致
 - [ ] 2 节点冒烟，确认 `[ddp]` 的 RANK 是 0/1
-- [ ] 正式训练，确认检查点写回输出挂载
+- [ ] 正式训练，确认检查点写回 `/mnt/data/output`
 - [ ] 拉回 checkpoint 跑 `eval/eval_protocol.py` 核对口径
 
 ---

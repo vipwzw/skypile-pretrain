@@ -120,20 +120,20 @@ python eval/run_ablation.py --name baseline --seeds 0,1,2 --iters 4500
 
 ## 在 PAI-DLC 上训练
 
-代码走 Git，数据挂通用数据集（只读），检查点写到独立的可写挂载。
+代码在 `/root/code`，数据与检查点共用可写挂载 `/mnt/data`（检查点写 `/mnt/data/output/<name>`）。
 
 **控制台创建任务怎么填**：见 [docs/CONSOLE.md](docs/CONSOLE.md)
-（两条启动命令、三个挂载、四个必须核对数字）
+（两条启动命令、两个挂载、四个必须核对数字）
 
 ```bash
 # 1. 提交代码
 git add -A && git commit -m "baseline" && git push
 
-# 2. 在 PAI 创建代码配置（Git 地址 + 分支 + CommitId）
+# 2. 在 PAI 创建代码配置（Git 地址 + 分支 + CommitId），挂载到 /root/code
 
 # 3. 提交训练任务
 WORKER_COUNT=1 GPU=8 ITERS=19073 \
-  OSS_BUCKET=... IMAGE=... DATA_ID=... OUT_DATA_ID=... \
+  IMAGE=... CODE_SOURCE_ID=... DATA_ID=... \
   bash deploy/submit_dlc.sh
 ```
 

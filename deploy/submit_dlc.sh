@@ -1,9 +1,9 @@
 #!/bin/bash
 # 提交 Skypile 预训练任务到阿里云 PAI-DLC。
 #
-# 代码来源：PAI 代码配置（Git 仓库 + 分支 + CommitId），任务启动时自动克隆到挂载点
-# 数据来源：通用数据集挂载（只读）
-# 输出：    独立的可写挂载（不能写进只读的数据挂载）
+# 代码来源：代码挂载到 /root/code（可写）
+# 数据来源：数据挂载到 /mnt/data（可写，检查点也写这个挂载）
+# 输出：    /mnt/data/output/<NAME>
 #
 # 用法
 # ----
@@ -17,8 +17,7 @@
 # ------------
 #   IMAGE            训练镜像
 #   CODE_SOURCE_ID   PAI 代码配置 ID（控制台：AI资产 > 代码配置 创建）
-#   DATA_ID          数据通用数据集 ID，只读挂载到 /mnt/data
-#   OUT_ID           输出数据集 ID，可写挂载到 /mnt/output
+#   DATA_ID          数据数据集 ID，读写挂载到 /mnt/data
 #
 # 可选
 # ----
@@ -30,10 +29,10 @@
 #
 # 注意
 # ----
-#   脚本里用到的 CLI 参数名（--code-source / --dataset 的只读写法）
+#   脚本里用到的 CLI 参数名（--code-source / --dataset 的读写写法）
 #   请用 `pai dlc job submit --help` 核对一遍再跑。
 #   DLC 的 CLI 在不同版本之间有调整，控制台界面则是稳定的：
-#   控制台里对应「代码配置」「数据集挂载（只读）」「输出挂载（读写）」三项。
+#   控制台里对应「代码配置」「数据集挂载（读写）」两项。
 
 set -euo pipefail
 
@@ -45,39 +44,42 @@ NAME="${NAME:-skypile-109m-${WORKER_COUNT}x${GPU}-$(date +%m%d%H%M)}"
 
 : "${IMAGE:?必须设置 IMAGE}"
 : "${CODE_SOURCE_ID:?必须设置 CODE_SOURCE_ID（PAI 代码配置 ID）}"
-: "${DATA_ID:?必须设置 DATA_ID（数据通用数据集，只读）}"
-: "${OUT_ID:?必须设置 OUT_ID（输出数据集，可写）}"
+: "${DATA_ID:?必须设置 DATA_ID（数据数据集，读写挂载）}"
 
 # ── 全局 batch 换算 ───────────────────────────────────────────────
 # nanoGPT 内部会把 gradient_accumulation_steps 除以 world_size：
 #     assert grad_accum % world_size == 0
 #     grad_accum //= world_size
 #     tokens_per_iter = grad_accum * world_size * batch_size * block_size
-# 因此传入值应始终是"单卡等效值"，与卡数无关。
+# 因此传入值应始终是"单卡等效值"，与卡数无关；
+# 但又必须能被 world_size 整除（如 10 卡不整除 64），所以自动取 ≤64 的整数倍。
 BATCH=8
 BLOCK=1024
-GRAD_ACCUM=$(( 524288 / (BATCH * BLOCK) ))     # = 64
 WORLD=$(( WORKER_COUNT * GPU ))
+GRAD_ACCUM="${GRAD_ACCUM:-$(( (64 / WORLD) * WORLD ))}"
+if [ "${GRAD_ACCUM}" -lt "${WORLD}" ]; then
+  GRAD_ACCUM="${WORLD}"        # world_size > 64 时每卡至少 1 次累积
+fi
 if [ $(( GRAD_ACCUM % WORLD )) -ne 0 ]; then
-  echo "错误: grad_accum=$GRAD_ACCUM 不能被 world_size=$WORLD 整除" >&2
-  echo "      卡数只能取 1/2/4/8/16/32/64（64 的约数）" >&2
+  echo "错误: grad_accum=${GRAD_ACCUM} 不能被 world_size=${WORLD} 整除" >&2
   exit 1
 fi
+TOKENS_PER_ITER=$(( GRAD_ACCUM * BATCH * BLOCK ))
 
-CODE_ROOT="/workspace"     # 代码配置的 MountPath
-DATA_ROOT="/mnt/data"      # 数据只读挂载点
-OUT_ROOT="/mnt/output"     # 输出可写挂载点
+CODE_ROOT="/root/code"        # 代码挂载点，可写
+DATA_ROOT="/mnt/data"         # 数据挂载点，可写（检查点也写这里）
+OUT_ROOT="${DATA_ROOT}/output" # 输出目录，落在数据挂载下
 
 echo "=============================================="
 echo "作业名    : $NAME"
 echo "节点×卡   : ${WORKER_COUNT} × ${GPU} = ${WORLD} 进程"
 echo "精度      : $DTYPE"
-echo "梯度累积  : $GRAD_ACCUM（每 rank 实际 $(( GRAD_ACCUM / WORLD ))）"
-echo "每步 token: $(( GRAD_ACCUM * BATCH * BLOCK ))"
+echo "梯度累积  : ${GRAD_ACCUM}（每 rank 实际 $(( GRAD_ACCUM / WORLD ))）"
+echo "每步 token: ${TOKENS_PER_ITER}"
 echo "训练步数  : $ITERS"
 echo "代码挂载  : $CODE_ROOT"
-echo "数据挂载  : $DATA_ROOT (只读)"
-echo "输出挂载  : $OUT_ROOT (读写)"
+echo "数据挂载  : $DATA_ROOT (读写)"
+echo "输出目录  : $OUT_ROOT"
 echo "=============================================="
 
 # ── 启动命令 ─────────────────────────────────────────────────────
@@ -98,8 +100,7 @@ pai dlc job submit \
   --command "$RUN_CMD" \
   --code-source "$CODE_SOURCE_ID" \
   --code-mount-path "$CODE_ROOT" \
-  --dataset "${DATA_ID}:${DATA_ROOT}:ro" \
-  --dataset "${OUT_ID}:${OUT_ROOT}:rw" \
+  --dataset "${DATA_ID}:${DATA_ROOT}:rw" \
   --worker-count "$WORKER_COUNT" \
   --gpu-per-worker "$GPU"
 

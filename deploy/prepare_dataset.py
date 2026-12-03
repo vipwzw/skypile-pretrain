@@ -4,7 +4,7 @@
 --------------
 PAI 的挂载来源只有 OSS/NAS/CPFS，ModelScope 数据集不能直接挂。
 但容器内 `modelscope download` 可用，所以让准备任务在云上下载并落到可写挂载，
-再把该目录注册成通用数据集，后续所有训练任务只读复用。
+再把该目录注册成通用数据集，供所有训练任务复用。
 比从本地机器上传 30GB 快得多（实测云内 131MB/s）。
 
 可复现性
@@ -20,7 +20,7 @@ PAI 的挂载来源只有 OSS/NAS/CPFS，ModelScope 数据集不能直接挂。
 用法
 ----
     python deploy/prepare_dataset.py \
-        --out-dir /mnt/output/skypile-data \
+        --out-dir /mnt/data/output/skypile-data \
         --num-shards 42
 """
 
@@ -194,7 +194,7 @@ def main():
     log(f"数据目录: {bin_dir}")
     log(f"溯源清单: {out / 'manifest.json'}")
     log("")
-    log("下一步：把这个目录注册成 PAI 通用数据集（只读挂载），")
+    log("下一步：把这个目录注册成 PAI 通用数据集（训练任务里挂到 /mnt/data，权限选读写），")
     log(f"挂载后 DATA_ROOT 指向其父目录，dataset 参数为 '{SUBDIR.lower()}'")
 
 

@@ -24,10 +24,22 @@ import argparse
 import os
 import pickle
 import sys
+import tempfile
 from pathlib import Path
 
 PASS, FAIL, WARN = "PASS", "FAIL", "WARN"
 results: list[tuple[str, str, str]] = []
+
+
+def probe_writable(d: Path) -> None:
+    """在目录里建一个临时文件再删掉，验证真的可写。
+
+    文件名用 mkstemp 生成，多机（多个节点同时跑预检、共享同一个 NAS）时
+    不会互相覆盖/删掉对方的探测文件；写死 .write_probe 会偶发 FileNotFoundError。
+    """
+    fd, name = tempfile.mkstemp(prefix=".write_probe_", dir=str(d))
+    os.close(fd)
+    os.unlink(name)
 
 
 def check(name, status, detail=""):
@@ -119,33 +131,30 @@ def main():
         check("bf16", FAIL, str(e))
 
     # ---- 6. 输出目录可写 ----
+    # 不看路径"长在哪儿"，直接实测能不能写：输出可以放在数据挂载下，
+    # 前提是那个挂载本身可写（本方案就是数据与输出同一个可写挂载）。
     print("\n[6] 输出可写性")
     if args.out_dir:
         od = Path(args.out_dir)
-        # 数据挂载通常是只读的，输出绝不能放在它下面
+        under_data = od.resolve().is_relative_to(Path(args.data_root).resolve())
         try:
-            if od.resolve().is_relative_to(Path(args.data_root).resolve()):
-                check("输出目录", FAIL,
-                      f"{od} 位于只读数据挂载 {args.data_root} 下，DLC 上会写入失败")
-            else:
-                od.mkdir(parents=True, exist_ok=True)
-                probe = od / ".write_probe"
-                probe.write_text("ok")
-                probe.unlink()
-                check("输出目录", PASS, str(od))
+            od.mkdir(parents=True, exist_ok=True)
+            probe_writable(od)
+            note = "（位于数据挂载下，已实测可写）" if under_data else ""
+            check("输出目录", PASS, f"{od}{note}")
         except Exception as e:
-            check("输出目录", FAIL, f"{type(e).__name__}: {e}")
+            detail = f"{type(e).__name__}: {e}"
+            if under_data:
+                detail += f"；输出在数据挂载 {args.data_root} 下但不可写，请把 OUT_ROOT 改到可写挂载"
+            check("输出目录", FAIL, detail)
 
-    # ---- 7. 数据挂载是否只读 ----
+    # ---- 7. 数据挂载权限 ----
     print("\n[7] 数据挂载权限")
     try:
-        probe = Path(args.data_root) / ".write_probe"
-        probe.write_text("ok")
-        probe.unlink()
-        check("数据挂载", WARN, "可写；若这是通用数据集挂载，DLC 上通常是只读的，"
-                                "请确认输出路径不在其下")
+        probe_writable(Path(args.data_root))
+        check("数据挂载", PASS, "可写（本方案数据与输出共用这个挂载）")
     except (PermissionError, OSError):
-        check("数据挂载", PASS, "只读（符合通用数据集挂载的预期）")
+        check("数据挂载", WARN, "只读；输出不能放在数据挂载下，OUT_ROOT 需指向其它可写挂载")
     except Exception as e:
         check("数据挂载", WARN, f"{type(e).__name__}: {e}")
 
