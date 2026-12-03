@@ -147,7 +147,54 @@ NUM_SHARDS=42 \
 revision / 分片清单 / token 数写进 `manifest.json`。
 这样「代码 git commit + 数据 revision」构成完整溯源。
 
-### 3.4 上传数据（方案 A，数据量小时用）
+### 3.4 上传数据（方案 A）
+
+用 `deploy/upload_oss.py`（基于已装的 `oss2`，支持分片续传和上传后校验）：
+
+```bash
+export OSS_AK_ID=...          # RAM 子账号 AccessKey
+export OSS_AK_SECRET=...
+export OSS_ENDPOINT=https://oss-cn-hangzhou.aliyuncs.com
+export OSS_BUCKET=...
+
+python deploy/upload_oss.py --src /mnt/workspace/pretrain/data \
+    --prefix bigmodel/data --dry-run      # 先看清单
+python deploy/upload_oss.py --src /mnt/workspace/pretrain/data \
+    --prefix bigmodel/data                # 真传
+```
+
+上传后的布局：
+
+```
+oss://<bucket>/bigmodel/data/skypile/train.bin
+                            /val.bin
+                            /meta.pkl
+```
+
+数据集在控制台选 `bigmodel/data` 这一级，挂载到 `/mnt/data`，
+训练时 `DATA_ROOT=/mnt/data`。
+
+**RAM 最小权限策略**（只允许往这一个 bucket 写）：
+
+```json
+{
+  "Version": "1",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": [
+      "oss:PutObject", "oss:GetObject", "oss:ListObjects",
+      "oss:InitiateMultipartUpload", "oss:UploadPart",
+      "oss:CompleteMultipartUpload", "oss:AbortMultipartUpload", "oss:ListParts"
+    ],
+    "Resource": ["acs:oss:*:*:<bucket>", "acs:oss:*:*:<bucket>/*"]
+  }]
+}
+```
+
+分片上传必须带 `InitiateMultipartUpload` / `UploadPart` / `CompleteMultipartUpload`
+这几个权限，只给 `PutObject` 会在大文件上失败。
+
+### 3.4.1 以下为方案 A 的旧说明
 
 ```bash
 # 数据还在单卡机上，先传到 OSS
