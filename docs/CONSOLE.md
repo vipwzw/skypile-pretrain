@@ -196,12 +196,23 @@ NAME=skypile-109m DTYPE=float16 ITERS=19073 bash /root/code/deploy/run_train.sh
 
 ## 三、`run_train.sh` 支持的环境变量
 
+拓扑不用在命令里写死，脚本自己识别：
+
+| 项 | 来源（按优先级） |
+|---|---|
+| 节点数 | DLC 注入的 `WORLD_SIZE`；未注入按 1（单机） |
+| 每节点 GPU 数 | `CUDA_VISIBLE_DEVICES` → `NPROC_PER_NODE` → `nvidia-smi` |
+| world_size | 节点数 × 每节点 GPU 数 |
+
+`grad_accum` 自动取「最接近 64 的 world_size 倍数」，`ITERS` 没显式给时按
+`TOKENS`（默认 10B）推算，所以 10 worker × 1 卡这类不能整除 64 的规模也能直接跑。
+
 | 变量 | 默认 | 说明 |
 |---|---|---|
 | `NAME` | `skypile-<时间>` | 作业名，也是输出子目录名 |
 | `ITERS` | 按 `TOKENS` 推算 | 例：8 卡 19073 步、10 卡 20345 步，都约 10B token |
 | `TOKENS` | `10000000000` | token 预算，只在没给 `ITERS` 时用来推算步数 |
-| `GRAD_ACCUM` | 自动 | 自动取 ≤64 且能被 world_size 整除的值：8 卡 → 64，10 卡 → 60 |
+| `GRAD_ACCUM` | 自动 | 最接近 64 的 world_size 倍数：8 卡 → 64，10 卡 → 60，13 卡 → 65 |
 | `DTYPE` | `bfloat16` | V100 必须改 `float16` |
 | `LR` | `6e-4` | 峰值学习率 |
 | `MIN_LR` | `6e-5` | 余弦衰减终点 |
@@ -221,6 +232,8 @@ NAME=skypile-109m DTYPE=float16 ITERS=19073 bash /root/code/deploy/run_train.sh
 |---|---|---|---|
 | 1 / 8 / 64 | 64 | 64 / 8 / 1 | 524,288 |
 | 10（本方案 10 worker × 1 A10） | 60 | 6 | 491,520 |
+| 13 | 65 | 5 | 532,480 |
+| 24（3 worker × 8 卡） | 72 | 3 | 589,824 |
 | 80（10 worker × 8 卡） | 80 | 1 | 655,360 |
 
 ---
@@ -232,7 +245,8 @@ NAME=skypile-109m DTYPE=float16 ITERS=19073 bash /root/code/deploy/run_train.sh
 ```
 ==============================================
 作业名    : smoke
-检测到 8 张 GPU:
+拓扑识别: 节点数=1（WORLD_SIZE=未注入） × 本节点 GPU=8（NPROC_PER_NODE=未注入, CUDA_VISIBLE_DEVICES=未设置） = world_size 8
+本节点 GPU:
     0, NVIDIA A100-SXM4-80GB, 81920 MiB
     ...
 单节点模式

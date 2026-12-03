@@ -52,13 +52,16 @@ NAME="${NAME:-skypile-109m-${WORKER_COUNT}x${GPU}-$(date +%m%d%H%M)}"
 #     grad_accum //= world_size
 #     tokens_per_iter = grad_accum * world_size * batch_size * block_size
 # 因此传入值应始终是"单卡等效值"，与卡数无关；
-# 但又必须能被 world_size 整除（如 10 卡不整除 64），所以自动取 ≤64 的整数倍。
+# 但又必须能被 world_size 整除（如 10 卡不整除 64），所以取最接近 64 的整数倍。
 BATCH=8
 BLOCK=1024
 WORLD=$(( WORKER_COUNT * GPU ))
-GRAD_ACCUM="${GRAD_ACCUM:-$(( (64 / WORLD) * WORLD ))}"
-if [ "${GRAD_ACCUM}" -lt "${WORLD}" ]; then
-  GRAD_ACCUM="${WORLD}"        # world_size > 64 时每卡至少 1 次累积
+if [ -z "${GRAD_ACCUM:-}" ]; then
+  K=$(( (64 + WORLD / 2) / WORLD ))
+  if [ "${K}" -lt 1 ]; then
+    K=1
+  fi
+  GRAD_ACCUM=$(( K * WORLD ))
 fi
 if [ $(( GRAD_ACCUM % WORLD )) -ne 0 ]; then
   echo "错误: grad_accum=${GRAD_ACCUM} 不能被 world_size=${WORLD} 整除" >&2

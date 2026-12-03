@@ -272,13 +272,16 @@ tokens_per_iter = gradient_accumulation_steps * ddp_world_size * batch_size * bl
 展开后 `tokens_per_iter = 传入值 × batch_size × block_size`，**与卡数无关**。
 
 **所以 `gradient_accumulation_steps` 填"单卡等效值"，不要按卡数手工除。**
-但它必须能被 world_size 整除；`run_train.sh` 会自动取 ≤64 且能被整除的值：
+但它必须能被 world_size 整除；`run_train.sh` 自动取「最接近 64 的 world_size 倍数」
+（四舍五入，每卡至少 1 次累积）：
 
 | 卡数 | 传入 grad_accum | 每 rank 实际 | tokens/iter |
 |---|---|---|---|
 | 1 | 64 | 64 | 524,288 |
 | 8 | 64 | 8 | 524,288 |
 | 10（10 worker × 1 卡） | 60（自动） | 6 | 491,520 |
+| 13 | 65（自动） | 5 | 532,480 |
+| 24（3 worker × 8 卡） | 72（自动） | 3 | 589,824 |
 | 32 | 64 | 2 | 524,288 |
 | 64 | 64 | 1 | 524,288 |
 
@@ -322,11 +325,20 @@ WORKER_COUNT=10 GPU=1 ITERS=20345 bash deploy/submit_dlc.sh
 
 ### 多机的环境变量语义
 
-DLC 注入的 `WORLD_SIZE` 是**节点数**，`RANK` 是**节点序号**；
+DLC 注入的 `WORLD_SIZE` 是**节点数**，`RANK` 是**节点序号**，
+`NPROC_PER_NODE` 是**每节点 GPU 数**；
 而 `torchrun` 给子进程设的 `WORLD_SIZE` 是**总进程数**。同名不同义。
 
-`submit_dlc.sh` 里用 `--nnodes=$WORLD_SIZE --node_rank=$RANK` 显式传递，
-避免混淆。**这条只能在多机环境验证**：先跑 1 节点确认，再上 2 节点，
+`run_train.sh` 的识别顺序：
+
+| 项 | 来源（按优先级） |
+|---|---|
+| 节点数 | `WORLD_SIZE`（未注入按 1） |
+| 每节点 GPU 数 | `CUDA_VISIBLE_DEVICES` → `NPROC_PER_NODE` → `nvidia-smi` |
+
+world_size = 节点数 × 每节点 GPU 数，grad_accum 和 ITERS 都按它换算后再调用
+`torchrun --nnodes=$WORLD_SIZE --node_rank=$RANK` 显式传递，避免混淆。
+**多机这条只能在云上验证**：先跑 1 节点确认，再上 2 节点，
 看 `[ddp]` 打印的 RANK 是否分别是 0 和 1。
 
 ### 监控

@@ -62,7 +62,8 @@ def main():
 
     # ---- 1. 分布式环境 ----
     env = {k: os.environ.get(k) for k in
-           ["RANK", "LOCAL_RANK", "WORLD_SIZE", "MASTER_ADDR", "MASTER_PORT"]}
+           ["RANK", "LOCAL_RANK", "WORLD_SIZE", "MASTER_ADDR", "MASTER_PORT",
+            "NPROC_PER_NODE"]}
     print("\n[1] 分布式环境变量")
     for k, v in env.items():
         print(f"    {k} = {v}")
@@ -83,6 +84,11 @@ def main():
         else:
             names = [torch.cuda.get_device_name(i) for i in range(n)]
             check("GPU", PASS, f"{n} 张: {names[0]}")
+            expect = os.environ.get("NPROC_PER_NODE", "")
+            if expect.isdigit() and int(expect) != n:
+                check("GPU 数量", WARN,
+                      f"torch 可见 {n} 张，但 NPROC_PER_NODE={expect}，"
+                      f"多机 world_size 会按 {n} 算，请核对控制台的每节点 GPU 数")
             cap = torch.cuda.get_device_capability(0)
             print(f"    计算能力 sm_{cap[0]}{cap[1]}")
             if cap[0] < 8:
