@@ -63,6 +63,11 @@ BLOCK=1024
 export PYTHONUNBUFFERED=1
 export PYTHONDONTWRITEBYTECODE=1
 
+# 注意：这里**故意不设置任何 NCCL_* 变量**。
+# 灵骏智算资源上 PAI 已预置了最优的 NCCL 配置
+# （NCCL_IB_TC / NCCL_IB_GID_INDEX / NCCL_SOCKET_IFNAME / NCCL_IB_HCA 等），
+# 自己覆盖会导致 NCCL 报错或 RDMA 性能暴跌。普通 ECS 资源上不设也没问题。
+
 # ── 拓扑自动识别 ────────────────────────────────────────────────
 # 本节点 GPU 数：优先 CUDA_VISIBLE_DEVICES（torch 实际能用的），
 # 其次 DLC 注入的 NPROC_PER_NODE，最后 nvidia-smi。

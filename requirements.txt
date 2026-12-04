@@ -2,7 +2,9 @@
 # 安装：pip install -r requirements.txt -i https://mirrors.aliyun.com/pypi/simple
 
 # 训练必需
-torch>=2.4
+# 代码只用到 2.0+ 的 API（torch.compile / SDPA / torch.amp.autocast），
+# 放宽到 2.1 以兼容灵骏官方镜像（其内置 PyTorch 2.1）
+torch>=2.1
 numpy>=1.24
 
 # 数据准备 / 评测

@@ -438,6 +438,80 @@ ossfs 的预读 + 云内带宽完全够用；这个规模的训练是**算力受
 
 ---
 
+## 七·九、灵骏智算资源的适配
+
+灵骏（AI 计算资源）和大规模集群和普通 ECS GPU 有几个关键差异。
+
+### 1. NCCL / RDMA —— 不要自己设变量
+
+PAI 在灵骏上**已预置最优 NCCL 变量**，覆盖会导致报错或性能暴跌：
+
+```bash
+NCCL_IB_TC=136              # 匹配阿里云网络映射规则
+NCCL_IB_SL=5
+NCCL_IB_GID_INDEX=3         # 配错直接 NCCL 报错
+NCCL_SOCKET_IFNAME=eth       # 配错建连失败
+NCCL_IB_HCA=mlx5
+NCCL_IB_TIMEOUT=22
+NCCL_IB_QPS_PER_CONNECTION=8
+NCCL_NET_PLUGIN=none
+NCCL_DEBUG=INFO
+```
+
+`run_train.sh` 里**故意不设任何 `NCCL_*`**，保持平台默认。
+
+### 2. 镜像 —— 主要兼容风险
+
+灵骏官方镜像（文档列出的三种）：
+
+| 镜像 | 内容 |
+|---|---|
+| `deepspeed-training:23.06-gpu-py310-cu121-ubuntu22.04` | PyTorch **2.1** / CUDA 12.1 / Python 3.10 |
+| `megatron-training:23.06-...` | 同上 |
+| `nemo-training:23.06-...` | 同上 |
+
+地区：华北6（乌兰察布）。
+
+**我们的代码能否在 PyTorch 2.1 上跑**——按依赖的 API 逐条核对：
+
+| API | 最低版本 | 2.1 可用 |
+|---|---|---|
+| `torch.compile` | 2.0 | ✓ |
+| `F.scaled_dot_product_attention` | 2.0 | ✓ |
+| `torch.amp.autocast(device_type=...)` | 2.0 | ✓ |
+| `torch.cuda.amp.GradScaler` | 1.6 | ✓ |
+| `torch.distributed` DDP | 长期稳定 | ✓ |
+
+`requirements.txt` 已从 `torch>=2.4` 放宽到 `torch>=2.1`。
+**但尚未在 2.1 上实测**，上灵骏前要先跑一次冒烟。
+
+**自定义镜像的坑**：必须自己装 **ACCL**（阿里云自研集合通信库，
+基于 NCCL 开发）。用灵骏官方镜像则自带，不用装。
+
+### 3. 存储 —— 需要确认
+
+灵骏节点**通常没有本地盘**，用 **CPFS 智算版（BMCPFS）**。
+CPFS 的可用区和集群编号（HPNZone）必须与灵骏 GPU 资源一致。
+
+我们的数据目前在 **OSS** 上（`bigmodel/data/`）。灵骏上能否直接挂 OSS，
+文档没有明确说明——这是上灵骏前**最需要确认的一点**。
+
+如果 OSS 不可用，需要把 19.5GB 数据复制到 CPFS。
+
+### 4. 规模 —— 109M 模型用不上灵骏
+
+灵骏的价值在**多机 RDMA 大规模训练**。我们现在的 109M 模型：
+
+| 规模 | 单机 8 卡耗时 |
+|---|---|
+| 109M × 10B token | 约 5 小时 |
+| 500M × 20B token | 需要多机才有意义 |
+
+**合理的上灵骏时机**：模型扩到 500M+ 或数据扩到 100B+。
+现在用普通 GPU 资源即可。
+
+---
+
 ## 八、检查清单
 
 已完成（本地验证）：
